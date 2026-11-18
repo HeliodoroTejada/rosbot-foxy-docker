@@ -1,0 +1,9 @@
+<library path="rosbot_rviz_panel">
+  <class name="rosbot_rviz_panel/RosbotPanel"
+         type="rosbot_rviz_panel::RosbotPanel"
+         base_class_type="rviz_common::Panel">
+    <description>
+      Panel de control, seguridad, diagnostico y SLAM para ROSbot 2 PRO.
+    </description>
+  </class>
+</library>
