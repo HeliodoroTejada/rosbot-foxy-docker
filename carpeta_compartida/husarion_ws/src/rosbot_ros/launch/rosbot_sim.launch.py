@@ -21,6 +21,11 @@ def start_gazebo(context):
         ('GAZEBO_PLUGIN_PATH', os.path.join(get_package_prefix('gazebo_ros'), 'lib')),
     ):
         env[variable] = os.pathsep.join(filter(None, (directory, os.environ.get(variable))))
+    # Gazebo Classic's renderer needs its installed media/rtshaderlib directory.
+    gazebo_prefix = os.environ.get('GAZEBO_INSTALL_PREFIX') or '/usr'
+    gazebo_resources = os.path.join(gazebo_prefix, 'share', 'gazebo-11')
+    env['GAZEBO_RESOURCE_PATH'] += os.pathsep + gazebo_resources
+
     server = ['gzserver', LaunchConfiguration('world').perform(context),
               '-s', 'libgazebo_ros_init.so', '-s', 'libgazebo_ros_factory.so',
               '-s', 'libgazebo_ros_force_system.so']

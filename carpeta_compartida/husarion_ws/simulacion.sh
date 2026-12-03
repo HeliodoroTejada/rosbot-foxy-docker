@@ -4,14 +4,40 @@ set -eo pipefail
 set +m
 
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
-    printf '%s\n' 'Uso: ./simulacion.sh' \
-        'Ejecuta los cuatro comandos de Gazebo, navegación, SLAM y RViz.' \
-        'Gazebo abre su ventana y la cámara. RViz carga config/rviz_config.rviz.' \
-        'Ctrl+C cierra los cuatro comandos y sus procesos hijos.'
+    printf '%s\n' 'Uso: ./simulacion.sh [--explorar-aulas] [--referencia-odom]' \
+        '     ./simulacion.sh --mapa-guardado DIRECTORIO' \
+        'Inicia Gazebo, navegación, SLAM y RViz.' \
+        '--explorar-aulas inicia además la exploración y el detector de aulas.' \
+        '--referencia-odom monta el mapa con la pose exacta de Gazebo.' \
+        '--mapa-guardado carga el mapa y las aulas con AMCL.' \
+        'Ctrl+C cierra todos los procesos del lanzamiento.'
     exit 0
 fi
-if (( $# )); then
-    printf 'Uso: %s [--help]\n' "$0" >&2
+explorar_aulas=false
+referencia_odom=false
+mapa_guardado=""
+while (( $# )); do
+    case "$1" in
+        --explorar-aulas) explorar_aulas=true ;;
+        --referencia-odom) referencia_odom=true ;;
+        --mapa-guardado)
+            if [[ -z "${2:-}" || "$2" == --* ]]; then
+                printf 'Indica el directorio que contiene mapa.yaml y aulas.yaml.\n' >&2
+                exit 2
+            fi
+            mapa_guardado="$2"
+            shift
+            ;;
+        *)
+            printf 'Opción desconocida. Consulta %s --help.\n' "$0" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+if [[ -n "$mapa_guardado" ]] && { "$explorar_aulas" || "$referencia_odom"; }; then
+    printf 'Elige exploración o localización con un mapa guardado.\n' >&2
     exit 2
 fi
 
@@ -37,10 +63,33 @@ source /usr/share/gazebo/setup.bash
 # shellcheck disable=SC1091
 source "$WS/install/setup.bash"
 cd -- "$WS" || exit 1
-NAV_PARAMS="$(ros2 pkg prefix rosbot_description)/share/rosbot_description/config/nav2_params_sim.yaml"
+NAV_CONFIG="$(ros2 pkg prefix rosbot_description)/share/rosbot_description/config"
+NAV_PARAMS="$NAV_CONFIG/nav2_params_sim.yaml"
+if [[ -n "$mapa_guardado" ]]; then
+    if [[ ! -f "$mapa_guardado/mapa.yaml" || ! -f "$mapa_guardado/mapa.pgm" ||
+          ! -f "$mapa_guardado/aulas.yaml" ]]; then
+        printf 'Faltan archivos del mapa o de las aulas en %s.\n' "$mapa_guardado" >&2
+        exit 1
+    fi
+    mapa_guardado="$(cd -- "$mapa_guardado" && pwd)"
+    NAV_PARAMS="$NAV_CONFIG/nav2_params_nav_amcl_sim_demo.yaml"
+fi
 if [[ ! -f "$NAV_PARAMS" ]]; then
     printf 'No existe el perfil de navegación: %s\n' "$NAV_PARAMS" >&2
     exit 1
+fi
+
+camara=true
+if "$explorar_aulas" || [[ -n "$mapa_guardado" ]]; then
+    ros2 pkg prefix rosbot_exploration >/dev/null
+    camara=false
+    export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-58}"
+    export ROS_LOCALHOST_ONLY=1
+    export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
+    if [[ "$RMW_IMPLEMENTATION" == rmw_cyclonedds_cpp && -z "${CYCLONEDDS_URI:-}" ]]; then
+        export CYCLONEDDS_URI='<CycloneDDS><Domain><Discovery><MaxAutoParticipantIndex>80</MaxAutoParticipantIndex></Discovery></Domain></CycloneDDS>'
+    fi
+    printf 'Mapa y aulas en el dominio ROS %s.\n' "$ROS_DOMAIN_ID"
 fi
 
 pids=()
@@ -66,7 +115,7 @@ cerrar() {
     if (( ${#pids[@]} == 0 )); then
         exit "$resultado"
     fi
-    printf '\nCerrando Gazebo, navegación, SLAM y RViz...\n'
+    printf '\nCerrando la simulación...\n'
 
     for i in "${!pids[@]}"; do
         pid="${pids[$i]}"
@@ -111,20 +160,36 @@ arrancar() {
     local nombre="$1"
     shift
     printf '\nIniciando %s...\n' "$nombre"
-    setsid "$@" &
+    # Background commands inherit SIGINT ignored from Bash without job control.
+    setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' "$@" &
     pids+=("$!")
     nombres+=("$nombre")
 }
 
 arrancar Gazebo ros2 launch rosbot_description rosbot_sim.launch.py \
-    use_sim_time:=true gui:=true camera:=true
+    use_sim_time:=true gui:=true "camera:=$camara"
 arrancar Navegación ros2 launch rosbot_description rosbot_navigation_sim.launch.py \
     use_sim_time:=true "params:=$NAV_PARAMS"
-arrancar SLAM ros2 launch rosbot_description slam_toolbox_sim.launch.py
+if [[ -n "$mapa_guardado" ]]; then
+    arrancar Localización ros2 launch nav2_bringup localization_launch.py \
+        use_sim_time:=true "map:=$mapa_guardado/mapa.yaml" "params_file:=$NAV_PARAMS"
+    arrancar Aulas python3 -B -u scripts/aulas_automaticas.py --ros-args \
+        -p use_sim_time:=true -p "catalogo:=$mapa_guardado/aulas.yaml"
+    printf '\nFija la pose real de arranque con 2D Pose Estimate en RViz.\n'
+else
+    arrancar SLAM ros2 launch rosbot_description slam_toolbox_sim.launch.py \
+        "referencia_odom:=$referencia_odom"
+fi
 arrancar RViz ros2 run rviz2 rviz2 -d config/rviz_config.rviz \
     --ros-args -p use_sim_time:=true
 
-printf '\nLos cuatro comandos están lanzados. Pulsa Ctrl+C para cerrar todo.\n'
+if "$explorar_aulas"; then
+    arrancar Detector python3 -B -u scripts/aulas_automaticas.py --ros-args -p use_sim_time:=true
+    arrancar Exploración ros2 launch rosbot_exploration exploration.launch.py \
+        use_sim_time:=true autostart:=true visitar_aulas:=true
+fi
+
+printf '\nPulsa Ctrl+C para cerrar la simulación.\n'
 resultado=0
 wait -n "${pids[@]}" || resultado=$?
 printf '\nUno de los comandos ha terminado (código %s); se cierra el resto.\n' "$resultado"
