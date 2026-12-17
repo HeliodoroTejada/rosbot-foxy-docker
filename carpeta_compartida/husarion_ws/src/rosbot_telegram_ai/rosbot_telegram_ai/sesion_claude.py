@@ -10,6 +10,7 @@ import json
 import os
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -50,7 +51,8 @@ class SesionClaude:
         self.cerrar()
         self.proc = subprocess.Popen(
             self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1, cwd='/tmp', env=self.env)
+            text=True, encoding='utf-8', errors='replace', bufsize=1,
+            cwd=tempfile.gettempdir(), env=self.env)
         self.lineas = queue.Queue()
         self.errores = collections.deque(maxlen=30)
         threading.Thread(target=self._leer, args=(self.proc.stdout, self.lineas.put),

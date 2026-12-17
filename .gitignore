@@ -2,6 +2,10 @@
 build/
 install/
 log/
+# Compilación y entorno de Windows (lanzar_bot_windows.ps1).
+build_win/
+install_win/
+.pixi/
 logs/
 CMakeCache.txt
 CMakeFiles/

@@ -101,3 +101,27 @@ Por defecto usa Claude Code con tu cuenta de Claude (`backend: claude_code`).
 
 Comandos: `/foto`, `/parar` (inmediato, sin pasar por la IA), `/reset` (olvida la conversación).
 Límites de velocidad, duración y distancia de parada por obstáculo en el mismo YAML.
+
+### Bot de Telegram desde Windows (sin Docker ni WSL)
+
+Sólo corre el nodo del bot en el PC; drivers, SLAM, Nav2 y el detector de aulas siguen en el robot.
+Usa ROS 2 Humble para Windows (RoboStack, instalado con [pixi](https://pixi.sh)) y habla con el
+Foxy del robot por CycloneDDS, dominio 0.
+
+1. Instala pixi: `iwr -useb https://pixi.sh/install.ps1 | iex`
+2. Ten Claude Code con la sesión iniciada (la extensión de VS Code vale).
+3. Crea `carpeta_compartida/husarion_ws/.env` con `TELEGRAM_BOT_TOKEN=...`.
+4. Conecta el PC a la misma Wi-Fi que el robot y lanza:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File carpeta_compartida\husarion_ws\lanzar_bot_windows.ps1
+   ```
+   La primera vez instala el entorno de `windows/pixi.toml` (~2 GB) y compila el paquete en
+   `build_win/` e `install_win/`. Busca al robot por su nombre (`ubuntu`) o en `10.241.228.33`;
+   si tiene otra IP, añade `-RobotIp x.x.x.x`.
+
+Notas:
+- Con un hotspot de móvil, el multicast pierde los mensajes grandes (lidar, cámara). El script
+  pone `AllowMulticast=spdp` para que los datos lleguen por unicast.
+- Notas de voz: se transcriben en el PC con faster-whisper (`whisper_model` en el YAML). El modelo
+  se descarga la primera vez.
+- Cada `anuel_interval_min` minutos manda una canción de Anuel AA a los grupos (0 = nunca).

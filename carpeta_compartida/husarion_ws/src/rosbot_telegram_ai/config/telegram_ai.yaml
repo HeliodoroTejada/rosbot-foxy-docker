@@ -9,7 +9,7 @@ telegram_ai:
     # Topics de cámara a escuchar (se usa la imagen más reciente de cualquiera).
     # Real: /camera/color/image_raw. En Gazebo comprueba con: ros2 topic list | grep image
     image_topics: "/camera/color/image_raw,/camera/rgb/image_raw,/camera/image_raw"
-    camera_on_demand: true        # suscribirse a la cámara sólo al pedir una foto (ahorra red)
+    camera_on_demand: false       # true = suscribirse sólo al pedir foto (ahorra red; por el hotspot no llega a tiempo)
     scan_topic: "/scan"
     cmd_vel_topic: "/cmd_vel"
 
@@ -43,3 +43,9 @@ telegram_ai:
     history_turns: 6              # intercambios recordados por chat
     image_max_width: 800
     send_photos: true             # manda por Telegram la foto que mira Claude
+
+    # Notas de voz (faster-whisper, en este PC). tiny | base | small | medium: más grande = entiende mejor pero tarda más.
+    whisper_model: "small"
+    audio_max_seconds: 120
+    # Cada cuántos minutos manda una canción de Anuel AA a los grupos (0 = nunca).
+    anuel_interval_min: 5.0

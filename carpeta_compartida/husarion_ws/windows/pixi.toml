@@ -1,0 +1,24 @@
+[workspace]
+name = "rosbot-telegram-windows"
+channels = ["robostack-humble", "conda-forge"]
+platforms = ["win-64"]
+
+[dependencies]
+python = "3.11.*"
+ros-humble-ros-core = "*"
+ros-humble-rmw-cyclonedds-cpp = "*"
+ros-humble-cv-bridge = "*"
+ros-humble-nav2-msgs = "*"
+ros-humble-tf2-ros-py = "*"
+ros-humble-std-srvs = "*"
+ros-humble-sensor-msgs = "*"
+ros-humble-nav-msgs = "*"
+ros-humble-geometry-msgs = "*"
+ros-humble-launch-ros = "*"
+opencv = "*"
+numpy = "*"
+colcon-common-extensions = "*"
+setuptools = "<80"
+
+[pypi-dependencies]
+faster-whisper = ">=1.2.1, <2"

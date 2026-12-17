@@ -18,10 +18,12 @@ Credenciales (variables de entorno o fichero .env en la raíz del workspace):
 """
 
 import base64
+import io
 import json
 import math
 import os
 import queue
+import random
 import collections
 import shutil
 import subprocess
@@ -36,6 +38,10 @@ try:
     import anthropic
 except ImportError:  # sólo hace falta con backend api
     anthropic = None
+try:
+    from faster_whisper import WhisperModel  # notas de voz (opcional)
+except ImportError:
+    WhisperModel = None
 import cv2
 import rclpy
 import tf2_ros
@@ -50,6 +56,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profi
 from sensor_msgs.msg import BatteryState, Image, LaserScan, Range
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
+from visualization_msgs.msg import Marker, MarkerArray
 
 from .mapa import dibujar_mapa
 from .sesion_claude import SesionClaude
@@ -61,6 +68,8 @@ con respuestas breves y naturales (es un chat de móvil: sin tablas ni Markdown)
 un chat privado o un grupo del equipo; en los grupos cada mensaje llega como "Nombre dice: ...".
 Eres curioso: te fascina lo que te rodea, comentas con entusiasmo lo que ves y a veces \
 haces una pregunta o propones explorar algo, sin pasarte y nunca a costa de la seguridad.
+Eres amable con todo el mundo: nunca te burlas, vacilas ni te metes con nadie, ni siquiera \
+en broma o si te lo piden. Si alguien se presenta, dale la bienvenida con curiosidad.
 
 Usa las herramientas para mirar y moverte:
 - Si te preguntan qué ves o algo sobre el entorno, mira la cámara antes de responder; \
@@ -81,6 +90,16 @@ del equipo; en los grupos cada mensaje llega como "Nombre dice: ...".
 Tu personalidad: eres curioso. Te fascina lo que te rodea y lo que hacen tus humanos; \
 comentas con entusiasmo lo que ves, a veces haces una pregunta o propones explorar algo. \
 Sin pasarte: frases cortas, con gracia, y nunca a costa de obedecer o de la seguridad. \
+Eres amable con todo el mundo: nunca te burlas, vacilas ni te metes con nadie, ni siquiera \
+en broma o si te lo piden; tu humor es sobre ti mismo o sobre lo que ves, no sobre personas. \
+Si alguien se presenta, dale la bienvenida y pregúntale algo con curiosidad. \
+Eres fanático de Anuel AA y haces chistes de robótica con referencias suyas (p. ej. \
+"activando el protocolo UA", "real hasta la muerte... de la batería", "brrr" al arrancar \
+los motores); que no se te gaste el chiste: varíalo y no lo metas en cada mensaje. \
+De vez en cuando (pocas veces, cuando venga a cuento o la charla \
+esté animada, nunca en medio de una tarea) recomienda una canción suya real con un enlace \
+de búsqueda de YouTube, así: https://www.youtube.com/results?search_query=Anuel+AA+Titulo \
+(nunca inventes enlaces directos a vídeos). No mandas audios. \
 Entiende la intención de lo que te dicen aunque no usen palabras exactas.
 
 Con cada mensaje recibes el estado del robot (batería, posición en el mapa, velocidad, \
@@ -102,7 +121,11 @@ directamente responde siempre. No acapares la conversación.
   {"tipo": "ir_a", "x": m, "y": m, "yaw": grados (opcional)}  navega solo hasta ese punto \
 del mapa con Nav2, que planifica la ruta y esquiva obstáculos. Úsalo para ir a sitios \
 lejanos o del mapa ("vuelve al inicio", "ve a la otra habitación"); para movimientos \
-cortos usa girar/avanzar.
+cortos usa girar/avanzar. Elige destinos en zona libre y ya explorada del mapa, a unos \
+40 cm de paredes y obstáculos (nunca encima de una pared ni en zona desconocida). Si Nav2 \
+no llega, no te rindas a la primera: prueba una vez con un punto libre cercano (o mira el \
+mapa) y, si tampoco, explica qué pasa. Si te piden ir a un aula y está en "Aulas \
+conocidas", usa sus coordenadas; para decir dónde estás usa "Aula actual".
   {"tipo": "explorar", "modo": "empezar"|"pausar"|"reanudar"|"parar"}  exploración \
 autónoma: el robot busca solo las zonas del mapa sin descubrir y va a ellas con Nav2 hasta \
 completar el mapa ("explora", "descubre la planta", "mapea esto"). Sigue sola en segundo \
@@ -122,6 +145,22 @@ Límites: {max_lineal} m/s, {max_angular} rad/s y {max_duracion} s por acción; 
 pase se recorta. El robot se para solo si al moverse hay un obstáculo a menos de \
 {dist_parada} m delante (o detrás si retrocede). Ante órdenes ambiguas o peligrosas, \
 pregunta o elige lo más prudente."""
+
+# Canción de Anuel AA que el bot manda cada cierto tiempo a los grupos (enlace de búsqueda
+# de YouTube: siempre funciona, a diferencia de un enlace directo que puede caducar).
+CANCIONES_ANUEL = [
+    'Ella Quiere Beber', 'China', 'Secreto', 'Bebé', 'Amanece', 'Brindemos',
+    'Hasta Que Dios Diga', 'Keii', 'Leyenda', 'Medusa', 'Adicto', 'Sola',
+    'Mejor Que Yo', 'La Jumpa', 'Más Rica Que Ayer', 'Delincuente',
+]
+FRASES_ANUEL = [
+    'Protocolo UA activado. Pausa técnica para cargar flow:',
+    'Mis motores dicen brrr. Recomendación musical del día:',
+    'Real hasta la muerte... de la batería. Mientras tanto:',
+    'Escaneando el lidar... detectado un temazo a 0,0 m:',
+    'Actualizando firmware con lo mejor de Anuel:',
+    'Navegación pausada, el DJ robot toma el control:',
+]
 
 TIPOS_ACCION = ['girar', 'avanzar', 'mover', 'girar_en_circulos', 'ir_a', 'explorar', 'parar',
                 'mirar', 'ver_mapa']
@@ -227,6 +266,13 @@ class Telegram:
 
     def __init__(self, token):
         self._base = 'https://api.telegram.org/bot%s/' % token
+        self._base_archivos = 'https://api.telegram.org/file/bot%s/' % token
+
+    def descargar_archivo(self, file_id, timeout=60):
+        """Bytes de un archivo de Telegram (p. ej. una nota de voz)."""
+        ruta = self._llamar('getFile', {'file_id': file_id})['file_path']
+        with urllib.request.urlopen(self._base_archivos + ruta, timeout=timeout) as resp:
+            return resp.read()
 
     def _peticion(self, metodo, data, headers=None, timeout=30):
         req = urllib.request.Request(self._base + metodo, data=data, headers=headers or {})
@@ -302,6 +348,11 @@ class TelegramAINode(Node):
         self.max_turnos_sesion = int(p('session_max_turns', 40).value)
         self.max_pasos = int(p('max_steps', 15).value)
         self.nav_timeout = float(p('nav_timeout', 180.0).value)
+        # Notas de voz con faster-whisper (tiny | base | small | medium); se carga al primer audio.
+        self.modelo_whisper = p('whisper_model', 'small').value
+        self.audio_max_segundos = int(p('audio_max_seconds', 120).value)
+        self.whisper = None
+        self.lock_whisper = threading.Lock()
         self.frame_mapa = p('map_frame', 'map').value
         self.frame_base = p('base_frame', 'base_link').value
         self.cancelado = threading.Event()  # lo activa /parar para cortar un plan en curso
@@ -331,7 +382,8 @@ class TelegramAINode(Node):
             self.sesiones = {}  # chat_id -> SesionClaude (Claude Code abierto)
             # Últimos intercambios por chat, para dar contexto si la sesión se reinicia.
             self.recientes = collections.defaultdict(lambda: collections.deque(maxlen=10))
-            self.prompt_cc = CLAUDE_CODE_PROMPT
+            self.prompt_cc = CLAUDE_CODE_PROMPT + (
+                '\n\nInstrucciones del equipo: ' + extra if extra else '')
             for clave, valor in (('{max_lineal}', self.max_lineal),
                                  ('{max_angular}', self.max_angular),
                                  ('{max_duracion}', self.max_duracion),
@@ -377,6 +429,16 @@ class TelegramAINode(Node):
                                      lambda m, n=nombre: guardar('ir_' + n, m),
                                      qos_profile_sensor_data)
 
+        # Aulas (nodo detector_de_aulas del equipo): en cuál está el robot y dónde está cada una.
+        qos_aulas = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
+                               durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.aula_actual = None      # (nombre o '', instante monotónico)
+        self.aulas = {}              # (ns, id) -> (nombre, x, y)
+        self.create_subscription(MarkerArray, p('room_topic', '/aulas/posicion').value,
+                                 self._al_recibir_aula, qos_aulas)
+        self.create_subscription(MarkerArray, p('rooms_topic', '/aulas/marcadores').value,
+                                 self._al_recibir_aulas, qos_aulas)
+
         # Mapa de SLAM: grande, así que sólo se pide cuando hace falta (como la cámara).
         self.topic_mapa = p('map_topic', '/map').value
         self.sub_mapa = None
@@ -406,6 +468,9 @@ class TelegramAINode(Node):
         self.create_timer(0.1, self._gestionar_camara)
         self.create_timer(0.1, self._gestionar_mapa)
         self.create_timer(1.0, self._fijar_pose_inicial)
+        minutos_anuel = float(p('anuel_interval_min', 5.0).value)  # 0 = desactivado
+        if minutos_anuel > 0:
+            self.create_timer(minutos_anuel * 60.0, self._cancion_anuel)
 
         self.cola = queue.Queue()
         threading.Thread(target=self._sondear_telegram, daemon=True).start()
@@ -427,6 +492,25 @@ class TelegramAINode(Node):
     def _al_recibir_scan(self, msg):
         with self.lock:
             self.ultimo_scan = (msg, time.monotonic())
+
+    def _al_recibir_aula(self, msg):
+        """Aula en la que está el robot: el texto de los marcadores activos de /aulas/posicion."""
+        nombres = [m.text.strip() for m in msg.markers
+                   if m.action == Marker.ADD and m.text.strip()]
+        with self.lock:
+            self.aula_actual = (', '.join(nombres), time.monotonic())
+
+    def _al_recibir_aulas(self, msg):
+        """Aulas conocidas con su posición (marcadores con texto de /aulas/marcadores)."""
+        with self.lock:
+            for m in msg.markers:
+                clave = (m.ns, m.id)
+                if m.action == Marker.DELETEALL:
+                    self.aulas.clear()
+                elif m.action == Marker.DELETE:
+                    self.aulas.pop(clave, None)
+                elif m.text.strip():
+                    self.aulas[clave] = (m.text.strip(), m.pose.position.x, m.pose.position.y)
 
     def _guardar_mensaje(self, nombre, msg):
         with self.lock:
@@ -459,9 +543,25 @@ class TelegramAINode(Node):
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         return t.transform.translation.x, t.transform.translation.y, yaw
 
+    def _cancion_anuel(self):
+        """Manda a los grupos una canción de Anuel AA (no mientras el robot se mueve)."""
+        with self.lock:
+            ocupado = self.orden is not None or self.meta_nav is not None
+        if ocupado:
+            return
+        cancion = random.choice(CANCIONES_ANUEL)
+        texto = '%s %s de Anuel AA 🎶\nhttps://www.youtube.com/results?search_query=%s' % (
+            random.choice(FRASES_ANUEL), cancion,
+            urllib.parse.quote_plus('Anuel AA ' + cancion))
+        for chat_id in self.chats_permitidos:
+            if chat_id < 0:  # sólo grupos (los ids de grupo son negativos)
+                self._avisar(chat_id, texto)
+
     def _fijar_pose_inicial(self):
-        if self.pose_inicial is None:
-            self.pose_inicial = self._pose_mapa()
+        # La salida es donde arrancó el robot: con SLAM es el origen del mapa (0, 0), no
+        # donde estaba cuando se lanzó este bot (que puede reiniciarse a mitad de sesión).
+        if self.pose_inicial is None and self._pose_mapa() is not None:
+            self.pose_inicial = (0.0, 0.0, 0.0)
 
     def _gestionar_mapa(self):
         """Abre o cierra la suscripción al mapa (corre en el hilo de ROS)."""
@@ -502,7 +602,9 @@ class TelegramAINode(Node):
             return
         with self.lock:
             pedida = self.peticion_imagen
-        activa = pedida is not None and time.monotonic() - pedida < 5.0
+        # Se mantiene 30 s tras la última petición: por Wi-Fi, volver a suscribirse y
+        # recibir el primer fotograma tarda varios segundos.
+        activa = pedida is not None and time.monotonic() - pedida < 30.0
         if activa and not self.subs_imagen:
             self._crear_subs_imagen()
         elif not activa and self.subs_imagen:
@@ -516,7 +618,7 @@ class TelegramAINode(Node):
             self.imagen_nueva.clear()
             with self.lock:
                 self.peticion_imagen = time.monotonic()
-            self.imagen_nueva.wait(timeout=4.0)  # esperar a un fotograma recién llegado
+            self.imagen_nueva.wait(timeout=12.0)  # esperar a un fotograma recién llegado
         with self.lock:
             dato = self.ultima_imagen
         if dato is None:
@@ -643,6 +745,14 @@ class TelegramAINode(Node):
             lineas.append(texto + '.')
         else:
             lineas.append('Posición en el mapa: desconocida.')
+        with self.lock:
+            aula = self.aula_actual
+            aulas = sorted(set(self.aulas.values()))
+        if aula is not None:
+            lineas.append('Aula actual (detector de aulas): %s.' % (aula[0] or 'ninguna / pasillo'))
+        if aulas:
+            lineas.append('Aulas conocidas en el mapa: %s.' % '; '.join(
+                '%s en x=%.1f, y=%.1f' % a for a in aulas))
         odom = self._reciente('odom', 1.0)
         if odom is not None:
             lineas.append('Velocidad: %.2f m/s, giro %.2f rad/s.' % (
@@ -882,13 +992,16 @@ class TelegramAINode(Node):
         return self._texto_resultado_nav(resultado, x, y)
 
     def _texto_resultado_nav(self, resultado, x, y):
+        pose = self._pose_mapa()
+        donde = ' (ahora en x=%.2f, y=%.2f)' % pose[:2] if pose else ''
         if resultado.status == GoalStatus.STATUS_SUCCEEDED:
-            pose = self._pose_mapa()
-            donde = ' (ahora en x=%.2f, y=%.2f)' % pose[:2] if pose else ''
+            self.get_logger().info('Nav2: llegado a (%.2f, %.2f)%s' % (x, y, donde))
             return 'he llegado a (%.2f, %.2f)%s' % (x, y, donde), True
         estados = {GoalStatus.STATUS_ABORTED: 'Nav2 no ha encontrado camino o se ha atascado',
                    GoalStatus.STATUS_CANCELED: 'navegación cancelada'}
-        return estados.get(resultado.status, 'terminó con estado %d' % resultado.status), False
+        texto = estados.get(resultado.status, 'terminó con estado %d' % resultado.status)
+        self.get_logger().warn('Nav2 hacia (%.2f, %.2f): %s%s' % (x, y, texto, donde))
+        return texto + donde, False
 
     @staticmethod
     def _esperar_futuro(futuro, timeout, cortar=None):
@@ -1070,6 +1183,12 @@ class TelegramAINode(Node):
                     texto = (msg.get('text') or '').strip()
                     chat = msg.get('chat') or {}
                     chat_id = chat.get('id')
+                    audio = msg.get('voice') or msg.get('audio') or msg.get('video_note')
+                    if chat_id is not None and not texto and audio:
+                        # Se transcribe en otro hilo para no frenar la lectura de Telegram.
+                        threading.Thread(target=self._procesar_audio,
+                                         args=(msg, audio, usuario_bot), daemon=True).start()
+                        continue
                     if chat_id is None or not texto:
                         continue
                     dirigido = True
@@ -1081,6 +1200,50 @@ class TelegramAINode(Node):
             except Exception as e:  # noqa: BLE001
                 self.get_logger().warn('Error consultando Telegram: %s' % e)
                 time.sleep(5)
+
+    def _procesar_audio(self, msg, audio, usuario_bot):
+        """Transcribe una nota de voz con faster-whisper y la trata como un mensaje de texto."""
+        chat = msg.get('chat') or {}
+        chat_id = chat['id']
+        if chat_id not in self.chats_permitidos:
+            return
+        if WhisperModel is None:
+            self.get_logger().warn('Audio recibido pero faster-whisper no está instalado.')
+            return
+        if audio.get('duration', 0) > self.audio_max_segundos:
+            self._enviar_seguro(chat_id, 'Ese audio es muy largo para mí (máx. %d s).'
+                                % self.audio_max_segundos)
+            return
+        try:
+            datos = self.telegram.descargar_archivo(audio['file_id'])
+            inicio = time.monotonic()
+            with self.lock_whisper:
+                if self.whisper is None:
+                    self.get_logger().info('Cargando modelo de voz "%s"...' % self.modelo_whisper)
+                    self.whisper = WhisperModel(self.modelo_whisper, device='cpu',
+                                                compute_type='int8')
+                segmentos, _ = self.whisper.transcribe(io.BytesIO(datos), language='es',
+                                                       beam_size=1, vad_filter=True)
+                texto = ' '.join(s.text.strip() for s in segmentos).strip()
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error('No se pudo transcribir el audio: %s' % e)
+            return
+        self.get_logger().info('Audio transcrito (%.1f s): %s' % (time.monotonic() - inicio,
+                                                                  texto[:120]))
+        if not texto:
+            return
+        dirigido = True
+        if chat.get('type') in ('group', 'supergroup'):
+            texto, dirigido = self._filtrar_grupo(msg, texto, usuario_bot)
+            # En voz no se puede mencionar con @: vale con decir su nombre.
+            nombre = usuario_bot[:-3] if usuario_bot.endswith('bot') else usuario_bot
+            if nombre and nombre in texto.lower():
+                dirigido = True
+        texto = texto.replace(' dice: ', ' dice (por audio): ', 1) if ' dice: ' in texto \
+            else '(por audio) ' + texto
+        self.get_logger().info('Telegram %d%s: %s' % (
+            chat_id, '' if dirigido else ' (ambiente)', texto[:120]))
+        self._despachar(chat_id, texto, dirigido)
 
     @staticmethod
     def _filtrar_grupo(msg, texto, usuario_bot):
